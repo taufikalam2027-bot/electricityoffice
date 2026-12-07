@@ -1,0 +1,292 @@
+// avatar.js - player characters. A character is a short CODE string ("g=f;sk=#f2d6c9;ha=#15131a;hs=waist;dr=saree;dc=#d9c8a0;..."),
+// stored on the server (admin -> Player characters). The code is turned into an outfit-like object that people.js understands.
+// The same format is used for the player's own colour changes ("tp=#aa3344;pn=#222222") which are layered on top.
+import*as T from 'three';
+import {createHuman} from './people.js';
+
+// code key -> people.js outfit field
+const MAP = {
+    g: 'gender',
+    sk: 'skin',
+    ha: 'hair',
+    hs: 'hair_style',
+    bd: 'build',
+    ht: 'height',
+    tp: 'tint',
+    pn: 'pant',
+    sh: 'shoe',
+    hat: 'hat',
+    hc: 'hat_color',
+    gl: 'glasses',
+    be: 'beard',
+    dr: 'dress',
+    dc: 'dress_c',
+    d2: 'dress_c2',
+    fl: 'flower',
+    cu: 'cute',
+    sl: 'sleeve',
+    pl: 'pants_len',
+    pk: 'pack',
+    pc: 'pack_c',
+    pt: 'pat'
+};
+export const CUSTOM_KEYS = ['tp', 'pn', 'ha', 'sh', 'hat', 'hc', 'dc', 'd2'];
+// what a player may change himself
+const HEX = /^#[0-9a-f]{6}$/i;
+const PATS = {
+    stripes_blue: './outfits/pat_stripes_blue.png'
+};
+export function parseCode(str) {
+    const o = {};
+    for (const part of String(str || '').split(';')) {
+        const i = part.indexOf('=');
+        if (i < 1)
+            continue;
+        const k = part.slice(0, i).trim()
+          , v = part.slice(i + 1).trim();
+        if (MAP[k] && v)
+            o[k] = v.slice(0, 24);
+    }
+    return o;
+}
+export const stringify = o => Object.entries(o).filter( ([k,v]) => MAP[k] && v !== '' && v != null).map( ([k,v]) => k + '=' + v).join(';');
+export function cleanCustom(str) {
+    const c = parseCode(str)
+      , o = {};
+    for (const k of CUSTOM_KEYS)
+        if (c[k] && (k === 'hat' ? /^(none|cap|topi|turban|crown|wreath)$/.test(c[k]) : HEX.test(c[k])))
+            o[k] = c[k];
+    return stringify(o);
+}
+// av = avatar row {id, code}; custom = code string with the player's colours; outfit = the admin outfit the player picked (optional)
+export function avatarLook(av, custom, outfit) {
+    const c = parseCode(av && av.code)
+      , cu = parseCode(custom)
+      , o = {};
+    const locked = !!(+c.lk) || !outfit || !!c.dr;
+    // dressed characters (saree...) and locked ones keep their own clothes
+    if (!locked)
+        Object.assign(o, outfit);
+    for (const [k,f] of Object.entries(MAP))
+        if (c[k] !== undefined) {
+            if ((k === 'tp' || k === 'pn') && !locked)
+                continue;
+            o[f] = c[k];
+        }
+    if (o.pat) {
+        o.pattern_url = PATS[o.pat] || '';
+        delete o.pat;
+    }
+    if (c.gl !== undefined)
+        o.glasses = +c.gl ? 'yes' : 'no';
+    if (c.cu !== undefined)
+        o.cute = +c.cu ? 1 : 0;
+    if (o.beard === undefined)
+        o.beard = 'none';
+    if (o.pack === undefined)
+        o.pack = 'none';
+    if (o.glasses === undefined)
+        o.glasses = 'no';
+    for (const k of CUSTOM_KEYS)
+        if (cu[k] !== undefined)
+            o[MAP[k]] = cu[k];
+    return o;
+}
+
+// ---------------------------------------------------------------- previews (character screen, store cards, admin demo)
+let SNAP = null;
+const snapCache = new Map();
+function snapRig() {
+    if (SNAP)
+        return SNAP;
+    const cv = document.createElement('canvas')
+      , R = new T.WebGLRenderer({
+        canvas: cv,
+        antialias: true,
+        alpha: true,
+        preserveDrawingBuffer: true
+    });
+    R.setPixelRatio(1);
+    R.setClearColor(0x000000, 0);
+    const scene = new T.Scene();
+    scene.add(new T.HemisphereLight(0xffffff,0x9a8f86,1.7));
+    const sun = new T.DirectionalLight(0xffffff,1.3);
+    sun.position.set(-3, 6, 7);
+    scene.add(sun);
+    return SNAP = {
+        R,
+        scene,
+        cam: new T.PerspectiveCamera(26,1,0.1,50)
+    };
+}
+function frame(cam, H, aspect, focus) {
+    if (focus === 'head') {
+        const hh0 = (H.human.look && H.human.look.height || 100) / 100;
+        cam.aspect = aspect;
+        cam.position.set(0.3, 1.62 * hh0, 1.25);
+        cam.lookAt(0, 1.52 * hh0, 0);
+        cam.updateProjectionMatrix();
+        return;
+    }
+    const hh = (H.human.look && H.human.look.height || 100) / 100 * 1.68 * (H.human.look && H.human.look.cute ? 1.12 : 1);
+    cam.aspect = aspect;
+    cam.position.set(0.5, hh * 0.62, hh * 2.45 + 0.75);
+    cam.lookAt(0, hh * 0.5, 0);
+    cam.updateProjectionMatrix();
+}
+export function snapshot(look, seed, w=220, h=300) {
+    // -> PNG data url (cached)
+    const key = JSON.stringify([look, seed, w, h]);
+    if (snapCache.has(key))
+        return snapCache.get(key);
+    const {R, scene, cam} = snapRig();
+    R.setSize(w, h, false);
+    const H = createHuman({
+        outfit: look,
+        seed: String(seed || 'x')
+    });
+    H.o.rotation.y = 0.4;
+    scene.add(H.o);
+    H.m.update(0.05);
+    H.m.update(0.4);
+    frame(cam, H, w / h);
+    R.render(scene, cam);
+    const url = R.domElement.toDataURL('image/png');
+    scene.remove(H.o);
+    snapCache.set(key, url);
+    return url;
+}
+// live, slowly turning preview in a visible canvas
+export function livePreview(canvas, w=240, h=300) {
+    const R = new T.WebGLRenderer({
+        canvas,
+        antialias: true,
+        alpha: true
+    });
+    R.setPixelRatio(Math.min(2, devicePixelRatio || 1));
+    R.setSize(w, h, false);
+    R.setClearColor(0x000000, 0);
+    const scene = new T.Scene();
+    scene.add(new T.HemisphereLight(0xffffff,0x9a8f86,1.7));
+    const sun = new T.DirectionalLight(0xffffff,1.3);
+    sun.position.set(-3, 6, 7);
+    scene.add(sun);
+    const cam = new T.PerspectiveCamera(26,w / h,0.1,50);
+    let H = null
+      , raf = 0
+      , last = 0
+      , alive = true
+      , spin = true;
+    const loop = t => {
+        if (!alive)
+            return;
+        raf = requestAnimationFrame(loop);
+        const dt = Math.min(0.1, (t - last) / 1000 || 0.016);
+        last = t;
+        if (H) {
+            if (spin)
+                H.o.rotation.y += dt * 0.7;
+            H.m.update(dt);
+        }
+        R.render(scene, cam);
+    }
+    ;
+    raf = requestAnimationFrame(loop);
+    return {
+        set(look, seed, focus) {
+            if (H) {
+                scene.remove(H.o);
+            }
+            H = createHuman({
+                outfit: look,
+                seed: String(seed || 'x')
+            });
+            H.o.rotation.y = 0.5;
+            scene.add(H.o);
+            frame(cam, H, w / h, focus);
+        },
+        spin(v) {
+            spin = v;
+        },
+        rot(v) {
+            if (H)
+                H.o.rotation.y = v;
+        },
+        dispose() {
+            alive = false;
+            cancelAnimationFrame(raf);
+            R.dispose();
+            try {
+                R.forceContextLoss();
+            } catch {}
+        }
+    };
+}
+
+// random character for the admin "generate" button (same code format)
+const pick = a => a[(Math.random() * a.length) | 0];
+const SKINS = ['#f3d9cb', '#ecc8b0', '#e0b48a', '#c18a5c', '#a8704a', '#8d5a3b'];
+export function randomCode(gender) {
+    const f = gender !== 'm'
+      , hair = pick(['#15131a', '#241a14', '#3a2a20', '#5a1c1c', '#101820'])
+      , top = pick(['#c94f4f', '#d9a441', '#3f8f5a', '#1f6fb2', '#7a5c99', '#e07b39', '#d94f8a', '#2f8f8f']);
+    if (f) {
+        const dc = pick(['#d94f6a', '#c8a24a', '#2f8f6a', '#2f5fb2', '#8a3fa0', '#e07b39', '#b32a3a', '#e8d9b0'])
+          , d2 = pick(['#d9b24a', '#f2e3b3', '#ffffff', '#f0c24a']);
+        return stringify({
+            g: 'f',
+            sk: pick(SKINS.slice(0, 4)),
+            ha: hair,
+            hs: pick(['waist', 'waist', 'pony', 'bob', 'long']),
+            bd: 'slim',
+            ht: 94,
+            tp: top,
+            dr: pick(['saree', 'saree', 'gown', 'frock']),
+            dc,
+            d2,
+            fl: pick(['', '#ffffff', '#f7a1c4', '#ffd23c']),
+            cu: 1,
+            sh: '#2b2420'
+        });
+    }
+    return stringify({
+        g: 'm',
+        sk: pick(SKINS.slice(1)),
+        ha: pick(['#15131a', '#241a14', '#f2f2f2', '#8e8e90']),
+        hs: pick(['short', 'side', 'spiky', 'curly', 'buzz']),
+        bd: pick(['slim', 'average', 'athletic']),
+        ht: pick([98, 101, 104]),
+        tp: top,
+        pn: pick(['#2b3a55', '#333333', '#6d4c41', '#1c2a40']),
+        sh: pick(['#f2f2f2', '#222222']),
+        be: pick(['none', 'none', 'stubble', 'mustache']),
+        gl: pick([0, 0, 1])
+    });
+}
+
+// ---------------------------------------------------------------- wardrobe: a full SET outfit + separate HEAD / TOP / PANT / SHOE pieces layered on it
+export const SLOT_KEYS = {
+    head: ['hat', 'hat_color', 'hair_style', 'hair', 'glasses'],
+    top: ['tint', 'front_url', 'back_url', 'pattern_url', 'cloth', 'sleeve'],
+    pant: ['pant', 'pants_len'],
+    shoe: ['shoe']
+};
+export const SLOTS = ['head', 'top', 'pant', 'shoe'];
+export function composeOutfit(base, rows) {
+    // base = set outfit row; rows = {head: row, top: row, ...}
+    const o = {
+        ...(base || {})
+    };
+    for (const s of SLOTS) {
+        const r = rows && rows[s];
+        if (!r)
+            continue;
+        for (const k of SLOT_KEYS[s]) {
+            if (r[k] !== undefined && r[k] !== '')
+                o[k] = r[k];
+            else if (s === 'top' && ['front_url', 'back_url', 'pattern_url'].includes(k))
+                o[k] = '';
+        }
+    }
+    return o;
+}
